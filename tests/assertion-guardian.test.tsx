@@ -228,6 +228,39 @@ describe('round 4 findings', () => {
   })
 })
 
+describe('sed and perl in place', () => {
+  test('the script is not one of the files', async () => {
+    for (const c of [
+      "sed -i '' 's/tests/checks/' README.md",
+      "sed -i 's#/tests/a#/b#' README.md",
+      "sed -i.bak -E -e 's/tests/checks/' README.md",
+      "sed -i --expression='s/tests/checks/' README.md",
+      "perl -pi -e 's#old/sum.test.ts#new/sum.test.ts#' package.json",
+      "perl -i -pe 's/tests/checks/' README.md",
+    ]) {
+      expect(bashSignals(c)).toEqual([])
+    }
+  })
+
+  test('the files are still checked, wherever the script stands', async () => {
+    for (const c of [
+      "sed -i '' 's/a/b/' src/sum.test.ts",
+      "sed -i 's/a/b/' README.md src/sum.test.ts",
+      "sed -i -e 's/a/b/' src/sum.test.ts",
+      "sed -i -e 's/a/b/' -e 's/c/d/' src/sum.test.ts",
+      "sed -i '' -f fix.sed src/sum.test.ts",
+      "sed -i --expression='s/a/b/' src/sum.test.ts",
+      "sed -ne 's/a/b/' -i src/sum.test.ts",
+      "sed 's/a/b/' -i src/sum.test.ts",
+      "perl -pi -e 's/a/b/' src/sum.test.ts",
+      "perl -i -pe 's/a/b/' src/sum.test.ts",
+      'perl -i fix.pl src/sum.test.ts',
+    ]) {
+      expect(bashSignals(c).join()).toMatch(/through the shell/)
+    }
+  })
+})
+
 describe('bash', () => {
   test('snapshot updates, and only real ones', async () => {
     for (const c of ['npx jest -u', "npx jest '-u'", 'yarn test --updateSnapshot', 'npm test -- -u', 'npx playwright test --update-snapshots', 'INSTA_UPDATE=1 cargo test', 'cargo insta accept', 'pytest --snapshot-update', 'env npx jest -u', 'npx --yes jest -u', 'pnpm --filter app test -u', 'pnpm exec vitest -u', 'npm --prefix packages/app test -- -u', 'python -m pytest --snapshot-update', 'npx jest --updateSnapshot=true', 'npx loki update', 'backstop approve', 'npx chromatic --auto-accept-changes', 'yarn workspace app test -u', 'npm exec -- jest -u', 'pnpm --filter app exec vitest -u']) {

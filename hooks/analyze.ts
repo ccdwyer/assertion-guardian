@@ -615,6 +615,22 @@ const WRITERS = /^(rm|mv|truncate|tee|unlink|shred|patch)$/
 const SCRIPTS = /^(python[\d.]*|node|ruby|perl|deno|bun)$/
 const isTestTarget = (w: string) => isTestFile(w) || TEST_DIR_OPERAND.test(w.replace(/\/?\*+$/, '')) || isTestFile(w.replace(/\*/g, 'x'))
 
+// The files `sed` or `perl` edits. The script comes from `-e` or `-f`, else it
+// is the first word that is not an option.
+function editedFiles(words: string[]): string[] {
+  const files: string[] = []
+  let hasScript = false
+  for (let i = 1; i < words.length; i += 1) {
+    const x = words[i]!
+    const option = /^(?:-\w*?[ef]|--(?:expression|file)=?)(.*)$/.exec(x)
+    if (option !== null) {
+      hasScript = true
+      if (option[1] === '') i += 1
+    } else if (!x.startsWith('-')) files.push(x)
+  }
+  return hasScript ? files : files.slice(1)
+}
+
 // Test files or test directories a simple command writes, moves, deletes or rolls back.
 export function shellWrites(words: string[]): string[] {
   const w = unwrap(words)
@@ -654,9 +670,8 @@ export function shellWrites(words: string[]): string[] {
       if (source !== undefined && source !== 'HEAD') operands(paths.filter(x => x !== source)).forEach(t => hits.add(t))
     }
   }
-  if ((head === 'sed' || head === 'perl') && w.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))) {
-    operands(w.slice(1)).forEach(t => hits.add(t))
-  }
+  const isInPlace = (head === 'sed' || head === 'perl') && w.some(x => /^-[a-zA-Z]*i/.test(x) || x.startsWith('--in-place'))
+  if (isInPlace) operands(editedFiles(w)).forEach(t => hits.add(t))
   const execs = w.flatMap((x, i) => (x === '-exec' || x === '-execdir' ? [base(w[i + 1])] : []))
   if (head === 'find' && (w.includes('-delete') || execs.some(x => /^(rm|sed|perl|mv|truncate|tee|shred)$/.test(x)))) {
     // Roots come before the first option; patterns follow -name/-path.
@@ -668,7 +683,7 @@ export function shellWrites(words: string[]): string[] {
     const code = patterns.length === 0 || patterns.some(x => CODE_FILE.test(x.replace(/\*/g, 'x')))
     if (code) roots.forEach(t => hits.add(t))
   }
-  if (SCRIPTS.test(head) && w.some(x => /^-[ce]$/.test(x))) {
+  if (SCRIPTS.test(head) && !isInPlace && w.some(x => /^-[ce]$/.test(x))) {
     // A one-liner naming a test file: it may well write it.
     for (const x of w) {
       for (const m of x.matchAll(/[\w./-]+/g)) {
