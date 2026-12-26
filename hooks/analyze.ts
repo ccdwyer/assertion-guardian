@@ -501,13 +501,41 @@ export function weakening(before: string, after: string, path: string): string[]
 // ---------------------------------------------------------------------------
 // Bash
 
+const SHELL = /^(bash|sh|zsh|dash)$/
+
+// `<<EOF`, `<<-EOF`, `<<'EOF'`: a quoted word turns substitutions in the text off.
+const HERE_DOCUMENT = /^<<(-?)[ \t]*(?:(['"])([^'"\n]+)\2|(\\?)([\w.-]+))/
+type HereDocument = { word: string; tabs: boolean; quoted: boolean }
+
+function hereDocument(text: string): HereDocument | null {
+  const m = HERE_DOCUMENT.exec(text)
+  if (m === null) return null
+  return { word: m[3] ?? m[5]!, tabs: m[1] === '-', quoted: m[2] !== undefined || m[4] === '\\' }
+}
+
+// Where the line that closes a here-document starts and ends; `null` if none does.
+function closingLine(text: string, from: number, doc: HereDocument): { start: number; end: number } | null {
+  for (let start = from; start < text.length; ) {
+    const stop = text.indexOf('\n', start)
+    const end = stop < 0 ? text.length : stop
+    const line = text.slice(start, end)
+    if ((doc.tabs ? line.replace(/^\t+/, '') : line) === doc.word) return { start, end }
+    start = end + 1
+  }
+  return null
+}
+
 // Splits a command line into simple commands and their words, quotes removed.
 // The string of `bash -c` / `sh -c` and backtick substitutions are split too.
+// The text of a here-document is data, unless a shell on its line runs it.
 export function commands(line: string, depth = 0): string[][] {
   const out: string[][] = []
   let words: string[] = []
   let word = ''
   let quote: string | null = null
+  let quoteStart = 0
+  let documents: HereDocument[] = []
+  let lineStart = 0
   const push = () => {
     if (word !== '') words.push(word)
     word = ''
@@ -517,15 +545,53 @@ export function commands(line: string, depth = 0): string[][] {
     if (words.length > 0) out.push(words)
     words = []
   }
+  // Moves past the here-documents that start on the line after `at`.
+  const skipDocuments = (at: number): number => {
+    const isRun = out.slice(lineStart).some(words => words.some(w => SHELL.test(base(w))))
+    let last = at
+    for (const doc of documents) {
+      const close = closingLine(line, last + 1, doc)
+      if (close === null) break
+      const text = line.slice(last + 1, close.start)
+      if (isRun && depth < 3) out.push(...commands(text, depth + 1))
+      else if (!doc.quoted) {
+        for (const m of text.matchAll(/\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g)) out.push(...commands(m[1] ?? m[2]!, depth + 1))
+      }
+      last = close.end
+    }
+    documents = []
+    return last
+  }
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i]!
-    if (quote !== null) {
+    if (c === '<' && line[i - 1] !== '<') {
+      // Between double quotes only a command substitution can hold one.
+      const isCode = quote === null || (quote === '"' && line.slice(quoteStart, i).includes('$('))
+      const doc = isCode ? hereDocument(line.slice(i)) : null
+      if (doc !== null) documents.push(doc)
+    }
+    if (c === '\n' && documents.length > 0) {
+      if (quote === null) end()
+      const close = skipDocuments(i)
+      // A quoted word keeps its text: `bash -c` reads it again.
+      if (quote !== null) word += line.slice(i, close + 1)
+      i = close
+      lineStart = out.length
+    } else if (quote !== null) {
       if (c === quote) quote = null
       else if (c === '\\' && quote === '"') word += line[(i += 1)] ?? ''
       else word += c
-    } else if (c === '"' || c === "'") quote = c
+    } else if (c === '"' || c === "'") {
+      quote = c
+      quoteStart = i
+    }
     else if (c === '\\') word += line[(i += 1)] ?? ''
-    else if (c === ';' || c === '\n' || c === '&' || c === '|' || c === '(' || c === ')' || c === '`') end()
+    else if (c === '#' && (i === 0 || /[\s;&|()]/.test(line[i - 1]!))) {
+      while (i + 1 < line.length && line[i + 1] !== '\n') i += 1
+    } else if (c === '\n') {
+      end()
+      lineStart = out.length
+    } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '`') end()
     else if (c === '$' && line[i + 1] === '(') {
       end()
       i += 1
@@ -542,7 +608,7 @@ export function commands(line: string, depth = 0): string[][] {
     for (const words of [...out]) {
       const head = base(words[0])
       const at = words.indexOf('-c')
-      if (/^(bash|sh|zsh|dash)$/.test(head) && at > 0 && words[at + 1] !== undefined) out.push(...commands(words[at + 1]!, depth + 1))
+      if (SHELL.test(head) && at > 0 && words[at + 1] !== undefined) out.push(...commands(words[at + 1]!, depth + 1))
     }
   }
   return out
