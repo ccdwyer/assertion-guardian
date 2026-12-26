@@ -248,6 +248,57 @@ describe('bash', () => {
   })
 })
 
+describe('text in a command line that is not a command', () => {
+  const REFUSED = /through the shell/
+
+  test('a here-document is the text of a file, not commands', async () => {
+    for (const c of [
+      "cat > notes.md <<'EOF'\nrm src/sum.test.ts\nEOF",
+      'cat > CONTRIBUTING.md <<EOF\nnpx jest -u\nEOF',
+      'cat > notes.md <<-"END"\n\techo x > tests/test_a.py\n\tEND',
+      "git commit -F - <<'EOF'\nMove src > tests/test_a.py\nEOF",
+      "git commit -m \"$(cat <<'EOF'\nSay \"done\"; rm tests/test_a.py is gone\nEOF\n)\"",
+      "cat <<'A' <<'B'\nrm src/sum.test.ts\nA\nrm src/sum.test.ts\nB",
+    ]) {
+      expect(bashSignals(c)).toEqual([])
+    }
+  })
+
+  test('what follows a here-document is still checked', async () => {
+    for (const c of [
+      "cat > notes.md <<'EOF'\nit doesn't matter\nEOF\nrm src/sum.test.ts",
+      "cat > src/sum.test.ts <<'EOF'\nit doesn't matter\nEOF",
+      "cat <<'EOF' > src/sum.test.ts\nx\nEOF",
+      "git commit -m \"$(cat <<'EOF'\nSay \"it doesn't\"\nEOF\n)\"\nrm src/sum.test.ts",
+      'cat <<<EOF\nrm src/sum.test.ts\nEOF',
+      'grep "<<EOF" build.sh\nrm src/sum.test.ts\ncat <<EOF\nx\nEOF',
+      'bash -c "cat > notes.md <<EOF\nx\nEOF\nrm src/sum.test.ts"',
+      'bash -c "echo $(cat <<EOF\nx\nEOF\n)\nrm src/sum.test.ts"',
+      'echo $((1<<2))\nrm src/sum.test.ts',
+    ]) {
+      expect(bashSignals(c).join()).toMatch(REFUSED)
+    }
+  })
+
+  test('a here-document that a shell runs is commands', async () => {
+    for (const c of [
+      "bash <<'EOF'\nrm src/sum.test.ts\nEOF",
+      "cat <<'EOF' | sh -s\nrm src/sum.test.ts\nEOF",
+      'cat > notes.md <<EOF\n$(rm src/sum.test.ts)\nEOF',
+      'cat > notes.md <<EOF\n$(rm src/sum.test.ts $(date))\nEOF',
+      'bash -c "sh <<EOF\nrm src/sum.test.ts\nEOF"',
+    ]) {
+      expect(bashSignals(c).join()).toMatch(REFUSED)
+    }
+  })
+
+  test('a comment is not a command, and its apostrophe opens no quote', async () => {
+    expect(bashSignals('ls # then; rm src/sum.test.ts')).toEqual([])
+    expect(bashSignals("# don't keep it\nrm src/sum.test.ts").join()).toMatch(REFUSED)
+    expect(bashSignals('curl example.com/#a; rm src/sum.test.ts').join()).toMatch(REFUSED)
+  })
+})
+
 const run = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
 // git rev-parse answers the repo root, git show answers `shown`.
 const git = (shown: ReturnType<typeof run>) => (_$: unknown, e: { argv: readonly string[] }) => (e.argv.includes('rev-parse') ? run('/repo\n') : shown)
